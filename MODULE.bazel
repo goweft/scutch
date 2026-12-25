@@ -1,0 +1,9 @@
+"""scutch: a proved filter that removes hidden characters from text before a model reads it."""
+
+module(name = "scutch")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)

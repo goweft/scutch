@@ -1,0 +1,300 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, drop_of_length-le
+
+-- ---------------------------------------------------------------------------------------
+-- Part 1: what the answer MEANS. Read this part to know what the tool promises.
+-- ---------------------------------------------------------------------------------------
+
+-- The text is bytes in UTF-8. There a character takes one to four bytes: a first byte, then
+-- continuation bytes, which are the bytes from 128 to 191.
+abbrev pub cont : ℕ → Bool
+cont b = leb 128 b && leb b 191
+
+-- The continuation bytes at the front of a text.
+abbrev pub run : List ℕ → List ℕ
+run [] = []
+run (b ∷ r) = cond (cont b) (b ∷ run r) []
+
+-- The text cut into pieces. A piece starts at every byte that is not a continuation byte, and
+-- takes the continuation bytes after it. Continuation bytes at the very front are in no piece.
+abbrev pub pieces : List ℕ → List (List ℕ)
+pieces [] = []
+pieces (b ∷ r) = cond (cont b) (pieces r) ((b ∷ run r) ∷ pieces r)
+
+-- After four first bytes, the second byte has a narrower range. This is what rules out
+-- characters written with more bytes than needed (224, 240), halves of UTF-16 pairs (237)
+-- and numbers above the last Unicode character (244).
+abbrev pub second : ℕ → ℕ → Bool
+second a b =
+  cond (eqb a 224) (leb 160 b && leb b 191)
+    (cond (eqb a 237) (leb 128 b && leb b 159)
+      (cond (eqb a 240) (leb 144 b && leb b 191)
+        (cond (eqb a 244) (leb 128 b && leb b 143) (cont b))))
+
+-- Whether a piece is exactly one well-formed character: table 3-7 of the Unicode Standard.
+--   1 byte:  0 to 127
+--   2 bytes: 194 to 223, then a continuation byte
+--   3 bytes: 224 to 239, then the second byte as above, then a continuation byte
+--   4 bytes: 240 to 244, then the second byte as above, then two continuation bytes
+abbrev pub shaped : List ℕ → Bool
+shaped p =
+  cond (eqb (length p) 1) (ltb (get_or p 0 0) 128)
+    (cond (eqb (length p) 2) ((leb 194 (get_or p 0 0) && leb (get_or p 0 0) 223) && cont (get_or p 1 0))
+      (cond (eqb (length p) 3)
+        (((leb 224 (get_or p 0 0) && leb (get_or p 0 0) 239) && second (get_or p 0 0) (get_or p 1 0)) && cont (get_or p 2 0))
+        (cond (eqb (length p) 4)
+          ((((leb 240 (get_or p 0 0) && leb (get_or p 0 0) 244) && second (get_or p 0 0) (get_or p 1 0))
+            && cont (get_or p 2 0)) && cont (get_or p 3 0))
+          false)))
+
+-- The number of the character in a well-formed piece: its code point.
+abbrev pub point : List ℕ → ℕ
+point p =
+  cond (eqb (length p) 1) (get_or p 0 0)
+    (cond (eqb (length p) 2) ((((get_or p 0 0) % 32) * 64) + ((get_or p 1 0) % 64))
+      (cond (eqb (length p) 3)
+        (((((get_or p 0 0) % 16) * 4096) + (((get_or p 1 0) % 64) * 64)) + ((get_or p 2 0) % 64))
+        (cond (leb 4 (length p))
+          ((((((get_or p 0 0) % 8) * 262144) + (((get_or p 1 0) % 64) * 4096)) + (((get_or p 2 0) % 64) * 64))
+            + ((get_or p 3 0) % 64))
+          0)))
+
+-- THE LIST: the characters that are removed, by code point. The comments give them in
+-- hexadecimal, as Unicode charts do.
+
+-- Control characters, but not tab (9), line feed (10) and carriage return (13).
+--   0000 to 0008  controls before tab
+--   000B to 000C  vertical tab, form feed
+--   000E to 001F  the other C0 controls, with escape
+--   007F to 009F  delete and the C1 controls
+abbrev pub ctl : ℕ → Bool
+ctl c =
+  leb c 8 || ((leb 11 c && leb c 12) || ((leb 14 c && leb c 31) || ((leb 127 c && leb c 159))))
+
+-- Characters that change the direction of text, so that it reads differently than it is stored.
+--   061C  Arabic letter mark
+--   200E to 200F  left-to-right and right-to-left marks
+--   202A to 202E  embeddings and overrides
+--   2066 to 2069  isolates
+abbrev pub bidi : ℕ → Bool
+bidi c =
+  eqb c 1564 || ((leb 8206 c && leb c 8207) || ((leb 8234 c && leb c 8238) || ((leb 8294 c && leb c 8297))))
+
+-- Characters that show nothing: zero-width characters, fillers and variation selectors.
+--   00AD  soft hyphen
+--   034F  combining grapheme joiner
+--   115F to 1160  Hangul fillers
+--   17B4 to 17B5  Khmer inherent vowels
+--   180B to 180F  Mongolian variation selectors and vowel separator
+--   200B to 200D  zero-width space, non-joiner and joiner
+--   2060 to 2065  word joiner and invisible operators
+--   206A to 206F  deprecated format characters
+--   3164  Hangul filler
+--   FE00 to FE0F  variation selectors
+--   FEFF  byte order mark
+--   FFA0  halfwidth Hangul filler
+--   FFF0 to FFFB  unassigned ignorables and interlinear annotation
+abbrev pub hidden : ℕ → Bool
+hidden c =
+  eqb c 173 || (eqb c 847 || ((leb 4447 c && leb c 4448) || ((leb 6068 c && leb c 6069) || ((leb 6155 c && leb c 6159) || ((leb 8203 c && leb c 8205) || ((leb 8288 c && leb c 8293) || ((leb 8298 c && leb c 8303) || (eqb c 12644 || ((leb 65024 c && leb c 65039) || (eqb c 65279 || (eqb c 65440 || ((leb 65520 c && leb c 65531)))))))))))))
+
+-- The same kinds outside the first 65,536 characters. The last range holds the tag characters,
+-- which spell ASCII text that nobody sees.
+--   1BCA0 to 1BCA3  shorthand format controls
+--   1D173 to 1D17A  musical format controls
+--   E0000 to E0FFF  tag characters and more variation selectors
+abbrev pub far : ℕ → Bool
+far c =
+  (leb 113824 c && leb c 113827) || ((leb 119155 c && leb c 119162) || ((leb 917504 c && leb c 921599)))
+
+abbrev pub banned : ℕ → Bool
+banned c = ctl c || (bidi c || (hidden c || far c))
+
+abbrev pub all-shaped : List (List ℕ) → Bool
+all-shaped [] = true
+all-shaped (p ∷ ps) = shaped p && all-shaped ps
+
+-- The pieces whose character is not on the list, one after another.
+abbrev pub keep : List (List ℕ) → List ℕ
+keep [] = []
+keep (p ∷ ps) = cond (banned (point p)) (keep ps) (p ++ keep ps)
+
+-- THE PROMISE, in two parts.
+-- The text is accepted when it doesn't start with a continuation byte and every piece is one
+-- well-formed character. Any other text is refused, and nothing of it is passed on.
+abbrev pub valid : List ℕ → Bool
+valid t = not (cont (get_or t 0 0)) && all-shaped (pieces t)
+
+-- The answer for an accepted text is its characters that are not on the list, in order and
+-- byte for byte. So no listed character is in the answer, and nothing else is changed.
+abbrev pub clean : List ℕ → List ℕ
+clean t = keep (pieces t)
+
+-- Worked examples, checked by computing them.
+example-plain : clean (97 ∷ 195 ∷ 169 ∷ 228 ∷ 184 ∷ 173 ∷ 240 ∷ 159 ∷ 152 ∷ 128 ∷ 9 ∷ 10 ∷ []) ≡ 97 ∷ 195 ∷ 169 ∷ 228 ∷ 184 ∷ 173 ∷ 240 ∷ 159 ∷ 152 ∷ 128 ∷ 9 ∷ 10 ∷ []   -- a, e-acute, a Chinese character, an emoji, tab, newline: unchanged
+example-plain = refl
+example-zero-width : clean (97 ∷ 226 ∷ 128 ∷ 139 ∷ 98 ∷ []) ≡ 97 ∷ 98 ∷ []   -- a, zero-width space, b
+example-zero-width = refl
+example-tags : clean (104 ∷ 105 ∷ 243 ∷ 160 ∷ 129 ∷ 137 ∷ 243 ∷ 160 ∷ 129 ∷ 135 ∷ []) ≡ 104 ∷ 105 ∷ []   -- hi, then two tag characters
+example-tags = refl
+example-override : clean (226 ∷ 128 ∷ 174 ∷ 116 ∷ 120 ∷ 116 ∷ 46 ∷ 101 ∷ 120 ∷ 101 ∷ []) ≡ 116 ∷ 120 ∷ 116 ∷ 46 ∷ 101 ∷ 120 ∷ 101 ∷ []   -- a right-to-left override
+example-override = refl
+example-escape : clean (27 ∷ 91 ∷ 51 ∷ 49 ∷ 109 ∷ 114 ∷ 101 ∷ 100 ∷ []) ≡ 91 ∷ 51 ∷ 49 ∷ 109 ∷ 114 ∷ 101 ∷ 100 ∷ []   -- an escape sequence loses its escape, so it shows
+example-escape = refl
+example-selector : clean (226 ∷ 157 ∷ 164 ∷ 239 ∷ 184 ∷ 143 ∷ []) ≡ 226 ∷ 157 ∷ 164 ∷ []   -- a heart with a variation selector
+example-selector = refl
+example-bom : clean (239 ∷ 187 ∷ 191 ∷ 120 ∷ []) ≡ 120 ∷ []   -- a byte order mark
+example-bom = refl
+example-empty : clean ([]) ≡ []   -- nothing
+example-empty = refl
+example-valid-plain : valid (97 ∷ 195 ∷ 169 ∷ 228 ∷ 184 ∷ 173 ∷ 240 ∷ 159 ∷ 152 ∷ 128 ∷ 9 ∷ 10 ∷ []) ≡ true
+example-valid-plain = refl
+example-valid-zero-width : valid (97 ∷ 226 ∷ 128 ∷ 139 ∷ 98 ∷ []) ≡ true
+example-valid-zero-width = refl
+example-valid-tags : valid (104 ∷ 105 ∷ 243 ∷ 160 ∷ 129 ∷ 137 ∷ 243 ∷ 160 ∷ 129 ∷ 135 ∷ []) ≡ true
+example-valid-tags = refl
+example-lone-continuation : valid (128 ∷ []) ≡ false   -- a continuation byte with no first byte
+example-lone-continuation = refl
+example-cut-short : valid (226 ∷ 128 ∷ []) ≡ false   -- a character that stops after two of its three bytes
+example-cut-short = refl
+example-too-long : valid (97 ∷ 128 ∷ []) ≡ false   -- a continuation byte after a one-byte character
+example-too-long = refl
+example-overlong-nul : valid (192 ∷ 128 ∷ []) ≡ false   -- the zero character written with two bytes
+example-overlong-nul = refl
+example-overlong-slash : valid (224 ∷ 128 ∷ 175 ∷ []) ≡ false   -- a slash written with three bytes
+example-overlong-slash = refl
+example-surrogate : valid (237 ∷ 160 ∷ 128 ∷ []) ≡ false   -- half of a UTF-16 pair
+example-surrogate = refl
+example-too-large : valid (244 ∷ 144 ∷ 128 ∷ 128 ∷ []) ≡ false   -- above the last Unicode character
+example-too-large = refl
+example-hidden-overlong : valid (240 ∷ 128 ∷ 128 ∷ 139 ∷ []) ≡ false   -- a zero-width space written with four bytes
+example-hidden-overlong = refl
+example-bad-byte : valid (255 ∷ []) ≡ false   -- a byte that UTF-8 never uses
+example-bad-byte = refl
+
+-- ---------------------------------------------------------------------------------------
+-- Part 2: what the code's loops use.
+-- ---------------------------------------------------------------------------------------
+
+pub run-short : (t : List ℕ) → length (run t) ≤ length t
+run-short [] = omega
+run-short (b ∷ r) = grind (run-short r)
+
+-- The run is the first bytes of the text.
+pub run-take : (t : List ℕ) → take (length (run t)) t ≡ run t
+run-take [] = refl
+run-take (b ∷ r) = grind (run-take r)
+
+-- Continuation bytes at the front are in no piece.
+pub run-skip : (t : List ℕ) → pieces (drop (length (run t)) t) ≡ pieces t
+run-skip [] = refl
+run-skip (b ∷ r) = grind (run-skip r)
+
+-- After the run comes the end or a byte that is not a continuation byte.
+pub run-stop : (t : List ℕ) → cont (get_or (drop (length (run t)) t) 0 0) ≡ false
+run-stop [] = refl
+run-stop (b ∷ r) = grind (run-stop r)
+
+-- A text that starts with a first byte is its first piece and the pieces of what follows.
+pub pieces-next : (t : List ℕ) (a : ℕ) → get_elem? t 0 ≡ Some a → cont a ≡ false
+                → pieces t ≡ take (length (run (drop 1 t)) + 1) t ∷ pieces (drop (length (run (drop 1 t)) + 1) t)
+pieces-next [] a h hc = absurd (grind (h))
+pieces-next (b ∷ r) a h hc = grind (h, hc, run-take r, run-skip r)
+
+pub start-next : (t : List ℕ) → 0 < length t → cont (get_or (drop (length (run (drop 1 t)) + 1) t) 0 0) ≡ false
+start-next [] lt = absurd (omega lt)
+start-next (b ∷ r) lt = grind (run-stop r)
+
+pub piece-fits : (t : List ℕ) → 0 < length t → length (run (drop 1 t)) + 1 ≤ length t
+piece-fits [] lt = absurd (omega lt)
+piece-fits (b ∷ r) lt = grind (run-short r)
+
+-- ---------------------------------------------------------------------------------------
+-- Part 3: two facts about the answer, proved from the promise alone.
+-- For an accepted text, the answer is accepted too (`answer-accepted`), and read as UTF-8
+-- again it has no listed character (`answer-free`).
+-- ---------------------------------------------------------------------------------------
+
+-- No piece is a listed character.
+abbrev pub none-listed : List (List ℕ) → Bool
+none-listed [] = true
+none-listed (p ∷ ps) = not (banned (point p)) && none-listed ps
+
+-- The pieces that are kept, and pieces put end to end.
+abbrev pub kept : List (List ℕ) → List (List ℕ)
+kept [] = []
+kept (p ∷ ps) = cond (banned (point p)) (kept ps) (p ∷ kept ps)
+
+abbrev pub flat : List (List ℕ) → List ℕ
+flat [] = []
+flat (p ∷ ps) = p ++ flat ps
+
+pub keep-is : (ps : List (List ℕ)) → keep ps ≡ flat (kept ps)
+keep-is [] = refl
+keep-is (p ∷ ps) = grind (keep-is ps)
+
+pub kept-shaped : (ps : List (List ℕ)) → all-shaped ps ≡ true → all-shaped (kept ps) ≡ true
+kept-shaped [] h = refl
+kept-shaped (p ∷ ps) h =
+  let hp : shaped p ≡ true = grind (h) in
+  let hs : all-shaped ps ≡ true = grind (h) in
+  grind (hp, kept-shaped ps hs)
+
+pub kept-free : (ps : List (List ℕ)) → none-listed (kept ps) ≡ true
+kept-free [] = refl
+kept-free (p ∷ ps) = grind (kept-free ps)
+
+pub run-none : (t : List ℕ) → cont (get_or t 0 0) ≡ false → run t ≡ []
+run-none [] h = refl
+run-none (b ∷ r) h = grind (h)
+
+-- A well-formed character in front of a text that starts with no continuation byte is the
+-- first piece of the two together.
+pub piece-first : (q rest : List ℕ) → shaped q ≡ true → cont (get_or rest 0 0) ≡ false
+                → pieces (q ++ rest) ≡ q ∷ pieces rest
+piece-first [] rest h hr = absurd (grind (h))
+piece-first (a ∷ []) rest h hr = grind (h, hr, run-none rest hr)
+piece-first (a ∷ b ∷ []) rest h hr = grind (h, hr, run-none rest hr)
+piece-first (a ∷ b ∷ c ∷ []) rest h hr = grind (h, hr, run-none rest hr)
+piece-first (a ∷ b ∷ c ∷ d ∷ []) rest h hr = grind (h, hr, run-none rest hr)
+piece-first (a ∷ b ∷ c ∷ d ∷ e ∷ r) rest h hr = absurd (grind (h))
+
+-- A well-formed character doesn't start with a continuation byte.
+pub starts : (q rest : List ℕ) → shaped q ≡ true → cont (get_or (q ++ rest) 0 0) ≡ false
+starts [] rest h = absurd (grind (h))
+starts (a ∷ []) rest h = grind (h)
+starts (a ∷ b ∷ []) rest h = grind (h)
+starts (a ∷ b ∷ c ∷ []) rest h = grind (h)
+starts (a ∷ b ∷ c ∷ d ∷ []) rest h = grind (h)
+starts (a ∷ b ∷ c ∷ d ∷ e ∷ r) rest h = absurd (grind (h))
+
+pub flat-starts : (qs : List (List ℕ)) → all-shaped qs ≡ true → cont (get_or (flat qs) 0 0) ≡ false
+flat-starts [] h = refl
+flat-starts (q ∷ qs) h =
+  let hq : shaped q ≡ true = grind (h) in
+  grind (starts q (flat qs) hq)
+
+-- Well-formed characters put end to end are cut into the same characters again.
+pub flat-pieces : (qs : List (List ℕ)) → all-shaped qs ≡ true → pieces (flat qs) ≡ qs
+flat-pieces [] h = refl
+flat-pieces (q ∷ qs) h =
+  let hq : shaped q ≡ true = grind (h) in
+  let hs : all-shaped qs ≡ true = grind (h) in
+  grind (piece-first q (flat qs) hq (flat-starts qs hs), flat-pieces qs hs)
+
+pub answer-accepted : (t : List ℕ) → valid t ≡ true → valid (clean t) ≡ true
+answer-accepted t h =
+  let hs : all-shaped (pieces t) ≡ true = grind (h) in
+  let ks : all-shaped (kept (pieces t)) ≡ true = kept-shaped (pieces t) hs in
+  grind (keep-is (pieces t), flat-pieces (kept (pieces t)) ks, flat-starts (kept (pieces t)) ks, ks)
+
+pub answer-free : (t : List ℕ) → valid t ≡ true → none-listed (pieces (clean t)) ≡ true
+answer-free t h =
+  let hs : all-shaped (pieces t) ≡ true = grind (h) in
+  let ks : all-shaped (kept (pieces t)) ≡ true = kept-shaped (pieces t) hs in
+  grind (keep-is (pieces t), flat-pieces (kept (pieces t)) ks, kept-free (pieces t))

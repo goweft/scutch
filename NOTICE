@@ -1,0 +1,8 @@
+scutch
+Copyright 2026 Steve Gonzalez (goweft)
+
+scutch is written in Rattle (https://github.com/anthropics/rattle), which is licensed under the
+Apache License, Version 2.0. A built scutch binary contains parts of Rattle's library. Some of
+those parts are adapted from other projects and stay under those projects' licenses. Rattle's
+NOTICE file lists them. The binaries on the releases page are built with Rattle at commit
+3237c1496bb7566637d2bacf51c67d8c984d4e56.

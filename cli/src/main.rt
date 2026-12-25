@@ -1,0 +1,105 @@
+//! scutch: reads text on stdin and writes it to stdout without hidden characters.
+//!
+//! The cleaning is `scutch::scutch`, which has a proved contract. This file only moves bytes.
+//! It is proved safe (no crash, no bad index), but nothing is proved about what it prints.
+
+#![targets("x86_64-linux")]
+
+use scutch::scutch;
+use std::env;
+use std::io;
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const MESSAGES: u32 = 2;
+
+const NOTHING_FOUND: u8 = 0;
+const PRINTED: u8 = 0;
+const FOUND: u8 = 1;
+const FAILED: u8 = 2;
+
+/// A longer text is refused, so a caller can't make this use up the memory.
+const LIMIT: usize = 67108864;
+
+#[unconfined]
+fn usage() -> u8 {
+    let _ = write_all(
+        MESSAGES,
+        b"usage: scutch [check|version] < text > cleaned\n  scutch          writes the text without hidden characters\n  scutch check    writes nothing, and only reports\n  scutch version  says which scutch this is\nexit: 0 nothing was hidden, 1 hidden characters were found, 2 the text is not UTF-8, is over 64 MiB or could not be read\n",
+    );
+    FAILED
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut arguments = env::args();
+    let _program = arguments.next_bytes();
+    let mut only_check = false;
+    if let Some(word) = arguments.next_bytes() {
+        if word == b"version" {
+            if arguments.next_bytes().is_some() {
+                return usage();
+            }
+            let _ = write_all(OUTPUT, b"scutch 0.1.0\n");
+            return PRINTED;
+        }
+        if word != b"check" {
+            return usage();
+        }
+        only_check = true;
+    }
+    if arguments.next_bytes().is_some() {
+        return usage();
+    }
+    let Some(text) = read_all() else {
+        let _ = write_all(MESSAGES, b"scutch: the text is over 64 MiB or could not be read; nothing was written\n");
+        return FAILED;
+    };
+    if text.len() > LIMIT {
+        return FAILED;
+    }
+    let (cleaned, accepted) = scutch(text.as_slice());
+    if !accepted {
+        let _ = write_all(MESSAGES, b"scutch: the text is not well-formed UTF-8; nothing was written\n");
+        return FAILED;
+    }
+    if !only_check && !write_all(OUTPUT, cleaned.as_slice()) {
+        return FAILED;
+    }
+    if cleaned.len() >= text.len() {
+        return NOTHING_FOUND;
+    }
+    eprintln!("scutch: {} bytes of hidden characters", text.len() - cleaned.len());
+    FOUND
+}
+
+/// All of stdin, or `None` if it is too long or a read fails.
+#[unconfined]
+fn read_all() -> Option<Vec<u8>> {
+    let mut text = Vec::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let Ok(count) = io::read(INPUT, &mut buffer) else {
+            return None;
+        };
+        if count == 0 {
+            return Some(text);
+        }
+        if text.len() + count > LIMIT {
+            return None;
+        }
+        text.extend_from_slice(&buffer[..count]);
+    }
+}
+
+/// Whether every byte was written. A write may take only some of them.
+#[unconfined]
+fn write_all(file: u32, mut bytes: &[u8]) -> bool {
+    while bytes.len() > 0 {
+        let Ok(written) = io::write(file, bytes) else {
+            return false;
+        };
+        bytes = &bytes[written..];
+    }
+    true
+}

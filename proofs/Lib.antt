@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.scutch.specs use run-short, run-take, run-skip, run-stop, pieces-next, start-next, piece-fits
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic =
+  (auto, with_elements, with_lists, run-short, run-take, run-skip, run-stop, pieces-next, start-next, piece-fits,
+   append-nil, append_assoc)

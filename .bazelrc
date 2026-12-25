@@ -1,0 +1,4 @@
+# Rattle's own options. Rattle is checked out next to this folder.
+try-import %workspace%/../rattle/rattle/user.bazelrc
+# Your own options, such as where Bazel keeps its output. This file is not in git.
+try-import %workspace%/user.bazelrc

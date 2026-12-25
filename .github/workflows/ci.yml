@@ -1,0 +1,33 @@
+name: CI
+
+# The proof is checked by Rattle's compiler, which takes hours to build, so it is not checked
+# here. This runs the tests against the binary of the latest release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  released-binary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern 'scutch-*-x86_64-linux' --pattern checksums.txt --dir dist; then
+            cd dist
+            sha256sum --check checksums.txt
+            chmod +x scutch-*-x86_64-linux
+          else
+            echo "There is no release yet, so there is nothing to test."
+            echo "NO_RELEASE=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run the tests against it
+        if: env.NO_RELEASE != '1'
+        run: python3 tools/test_cli.py dist/scutch-*-x86_64-linux

@@ -1,0 +1,234 @@
+#![targets("x86_64-linux")]
+
+/// Whether a byte is a continuation byte of UTF-8.
+#[total]
+fn is_cont(b: u8) -> bool
+    ensures { result ≡ specs.cont b }
+{
+    b >= 128 && b <= 191
+}
+
+/// How many continuation bytes are at the front of a text.
+#[total]
+fn run_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.run text.now) }
+{
+    let mut n: usize = 0;
+    'bytes: for &b in text {
+        if !is_cont(b) {
+            return n;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// Whether `b` may be the second byte of a character whose first byte is `a`.
+#[total]
+fn second(a: u8, b: u8) -> bool
+    ensures { result ≡ specs.second a b }
+{
+    if a == 224 {
+        return b >= 160 && b <= 191;
+    }
+    if a == 237 {
+        return b >= 128 && b <= 159;
+    }
+    if a == 240 {
+        return b >= 144 && b <= 191;
+    }
+    if a == 244 {
+        return b >= 128 && b <= 143;
+    }
+    is_cont(b)
+}
+
+/// Whether a piece is exactly one well-formed character.
+#[total]
+fn shaped(p: &[u8]) -> bool
+    ensures { result ≡ specs.shaped p.now }
+{
+    if p.len() == 1 {
+        return p[0] < 128;
+    }
+    if p.len() == 2 {
+        return p[0] >= 194 && p[0] <= 223 && is_cont(p[1]);
+    }
+    if p.len() == 3 {
+        return p[0] >= 224 && p[0] <= 239 && second(p[0], p[1]) && is_cont(p[2]);
+    }
+    if p.len() == 4 {
+        return p[0] >= 240 && p[0] <= 244 && second(p[0], p[1]) && is_cont(p[2]) && is_cont(p[3]);
+    }
+    false
+}
+
+/// The code point of the character in a piece.
+#[total]
+fn point(p: &[u8]) -> u32
+    ensures { result ≡ specs.point p.now }
+{
+    if p.len() == 1 {
+        return p[0] as u32;
+    }
+    if p.len() == 2 {
+        return (((p[0] as u32) % 32) * 64) + ((p[1] as u32) % 64);
+    }
+    if p.len() == 3 {
+        return ((((p[0] as u32) % 16) * 4096) + (((p[1] as u32) % 64) * 64)) + ((p[2] as u32) % 64);
+    }
+    if p.len() >= 4 {
+        return (((((p[0] as u32) % 8) * 262144) + (((p[1] as u32) % 64) * 4096)) + (((p[2] as u32) % 64) * 64))
+            + ((p[3] as u32) % 64);
+    }
+    0
+}
+
+/// Control characters, but not tab (9), line feed (10) and carriage return (13).
+#[total]
+fn ctl(c: u32) -> bool
+    ensures { result ≡ specs.ctl c }
+{
+    if c <= 8 {
+        return true; // controls before tab
+    }
+    if c >= 11 && c <= 12 {
+        return true; // vertical tab, form feed
+    }
+    if c >= 14 && c <= 31 {
+        return true; // the other C0 controls, with escape
+    }
+    c >= 127 && c <= 159 // delete and the C1 controls
+}
+
+/// Characters that change the direction of text, so that it reads differently than it is stored.
+#[total]
+fn bidi(c: u32) -> bool
+    ensures { result ≡ specs.bidi c }
+{
+    if c == 1564 {
+        return true; // Arabic letter mark
+    }
+    if c >= 8206 && c <= 8207 {
+        return true; // left-to-right and right-to-left marks
+    }
+    if c >= 8234 && c <= 8238 {
+        return true; // embeddings and overrides
+    }
+    c >= 8294 && c <= 8297 // isolates
+}
+
+/// Characters that show nothing: zero-width characters, fillers and variation selectors.
+#[total]
+fn hidden(c: u32) -> bool
+    ensures { result ≡ specs.hidden c }
+{
+    if c == 173 {
+        return true; // soft hyphen
+    }
+    if c == 847 {
+        return true; // combining grapheme joiner
+    }
+    if c >= 4447 && c <= 4448 {
+        return true; // Hangul fillers
+    }
+    if c >= 6068 && c <= 6069 {
+        return true; // Khmer inherent vowels
+    }
+    if c >= 6155 && c <= 6159 {
+        return true; // Mongolian variation selectors and vowel separator
+    }
+    if c >= 8203 && c <= 8205 {
+        return true; // zero-width space, non-joiner and joiner
+    }
+    if c >= 8288 && c <= 8293 {
+        return true; // word joiner and invisible operators
+    }
+    if c >= 8298 && c <= 8303 {
+        return true; // deprecated format characters
+    }
+    if c == 12644 {
+        return true; // Hangul filler
+    }
+    if c >= 65024 && c <= 65039 {
+        return true; // variation selectors
+    }
+    if c == 65279 {
+        return true; // byte order mark
+    }
+    if c == 65440 {
+        return true; // halfwidth Hangul filler
+    }
+    c >= 65520 && c <= 65531 // unassigned ignorables and interlinear annotation
+}
+
+/// The same kinds outside the first 65,536 characters. The last range holds the tag characters,
+#[total]
+fn far(c: u32) -> bool
+    ensures { result ≡ specs.far c }
+{
+    if c >= 113824 && c <= 113827 {
+        return true; // shorthand format controls
+    }
+    if c >= 119155 && c <= 119162 {
+        return true; // musical format controls
+    }
+    c >= 917504 && c <= 921599 // tag characters and more variation selectors
+}
+
+/// Whether a character is on the list of those to remove.
+#[total]
+fn banned(c: u32) -> bool
+    ensures { result ≡ specs.banned c }
+{
+    if ctl(c) {
+        return true;
+    }
+    if bidi(c) {
+        return true;
+    }
+    if hidden(c) {
+        return true;
+    }
+    far(c)
+}
+
+/// `out` with the bytes of `piece` added at the end.
+#[total]
+fn joined(out: Vec<u8>, piece: &[u8]) -> Vec<u8>
+    ensures { result ≡ out ++ piece.now }
+{
+    let mut all = out;
+    'bytes: for &b in piece {
+        all.push(b);
+    }
+    all
+}
+
+/// Removes the hidden characters from a text.
+///
+/// The answer holds the cleaned text and whether the text was accepted. A text that is not
+/// well-formed UTF-8 is not accepted, and then the first part of the answer means nothing.
+#[total]
+pub fn scutch(text: &[u8]) -> (Vec<u8>, bool)
+    requires { length text.now < 2 ^ 60 }
+    ensures accepted { result.1 ≡ specs.valid text.now }
+    ensures cleaned { result.1 ≡ true → result.0 ≡ specs.clean text.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = text;
+    'points: while rest.len() > 0 {
+        // The first byte and the continuation bytes after it. A text can start with a
+        // continuation byte: then this piece is not well-formed, and the text is refused.
+        let n = run_len(rest.split_at(1).1) + 1;
+        let piece = rest.split_at(n).0;
+        if !shaped(piece) {
+            return (out, false);
+        }
+        if !banned(point(piece)) {
+            out = joined(out, piece);
+        }
+        rest = rest.split_at(n).1;
+    }
+    (out, true)
+}

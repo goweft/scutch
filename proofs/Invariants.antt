@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.scutch.crate.given use run_len-given, joined-given, scutch-given
+from Rattle.scutch.specs use run, valid, clean
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub run_len {𝓁} : run_len-given {𝓁, _}
+run_len = record {
+  -- The bytes counted so far, plus the continuation bytes still in front, are the whole run.
+  bytes = λ now.
+    (now.n + length (run now.bytes-iterator) ≡ length (run now.text.now))
+    × (now.n + length now.bytes-iterator ≤ length now.text.now);
+}
+
+abbrev pub joined {𝓁} : joined-given {𝓁, _}
+joined = record {
+  bytes = λ now. now.all ++ now.bytes-iterator ≡ now.all-initial ++ now.piece.now;
+}
+
+abbrev pub scutch {𝓁} : scutch-given {𝓁, _}
+scutch = record {
+  -- What is kept so far, with what the rest will keep, is the answer for the whole text.
+  -- The rest is accepted exactly when the whole text is.
+  points = λ now.
+    (now.out ++ clean now.rest.now ≡ clean now.text.now)
+    × (valid now.rest.now ≡ valid now.text.now)
+    × (length now.rest.now ≤ length now.text.now);
+  points-measure = λ now. length now.rest;
+}
